@@ -20,6 +20,8 @@ export interface ProblemRepository {
   list(): Promise<ProblemSummary[]>;
   getBySlug(slug: string): Promise<Problem | null>;
   getById(id: number): Promise<Problem | null>;
+  /** Any problem, for a new match. Null only if there are none. */
+  random(): Promise<ProblemSummary | null>;
   getTests(problemId: number, opts: { samplesOnly: boolean }): Promise<TestCase[]>;
 }
 
@@ -48,6 +50,14 @@ export class PgProblemRepository implements ProblemRepository {
 
   async getById(id: number): Promise<Problem | null> {
     const { rows } = await this.pool.query(`${PROBLEM_COLUMNS} WHERE id = $1`, [id]);
+    return rows[0] ?? null;
+  }
+
+  async random(): Promise<ProblemSummary | null> {
+    // Fine for a small table; ORDER BY random() scans every row.
+    const { rows } = await this.pool.query(
+      `SELECT id, slug, title, difficulty FROM problems ORDER BY random() LIMIT 1`,
+    );
     return rows[0] ?? null;
   }
 

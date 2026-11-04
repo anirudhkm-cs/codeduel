@@ -24,6 +24,7 @@ export const problems: ProblemRepository = {
   list: async () => [problem],
   getBySlug: async (slug) => (slug === problem.slug ? problem : null),
   getById: async (id) => (id === problem.id ? problem : null),
+  random: async () => problem,
   getTests: async (_id, { samplesOnly }) => (samplesOnly ? tests.filter((t) => t.isSample) : tests),
 };
 
