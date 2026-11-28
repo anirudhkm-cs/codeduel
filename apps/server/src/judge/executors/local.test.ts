@@ -13,6 +13,8 @@ const has = (cmd: string) => {
 };
 
 const limits = { timeLimitMs: 2000, memoryLimitKb: 256000 };
+// A new binary's first run can be slow (e.g. macOS checks it), so the "runs X" tests don't fail on time.
+const RELAXED = { ...limits, timeLimitMs: 10_000 };
 const exec = new LocalExecutor();
 
 const SUM: Record<LanguageId, { tool: string; source: string }> = {
@@ -35,7 +37,7 @@ const SUM: Record<LanguageId, { tool: string; source: string }> = {
 describe("LocalExecutor", () => {
   for (const [lang, { tool, source }] of Object.entries(SUM) as [LanguageId, (typeof SUM)[LanguageId]][]) {
     it.skipIf(!has(tool))(`runs ${lang}`, async () => {
-      const results = await exec.runBatch(lang, source, ["1 2\n", "-5 5\n"], limits);
+      const results = await exec.runBatch(lang, source, ["1 2\n", "-5 5\n"], RELAXED);
       expect(results.map((r) => [r.status, r.stdout.trim()])).toEqual([
         ["ok", "3"],
         ["ok", "0"],

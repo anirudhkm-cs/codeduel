@@ -2,12 +2,16 @@ export type MatchPhase = "waiting" | "countdown" | "active" | "finished";
 
 export const COUNTDOWN_MS = 5_000;
 export const MATCH_DURATION_MS = 15 * 60_000;
+/** How long a player who dropped mid-match has to come back before they forfeit. */
+export const RECONNECT_GRACE_MS = 30_000;
 
 export interface PlayerState {
   id: string;
   name: string;
   ready: boolean;
   connected: boolean;
+  /** When a disconnected player forfeits (server clock); null while connected. */
+  forfeitsAt: number | null;
   /** Best result so far; passed and total always come from the same submission. */
   passed: number;
   total: number;
@@ -61,6 +65,7 @@ export function reduce(state: MatchState, event: MatchEvent, now: number): Match
         name: event.name,
         ready: false,
         connected: true,
+        forfeitsAt: null,
         passed: 0,
         total: 0,
       };
@@ -70,7 +75,7 @@ export function reduce(state: MatchState, event: MatchEvent, now: number): Match
     case "reconnect": {
       // Players who left while waiting were removed, so they must send "join" again.
       if (!hasPlayer(state, event.playerId)) return state;
-      return updatePlayer(state, event.playerId, { connected: true });
+      return updatePlayer(state, event.playerId, { connected: true, forfeitsAt: null });
     }
 
     case "ready": {
@@ -90,8 +95,12 @@ export function reduce(state: MatchState, event: MatchEvent, now: number): Match
       if (state.phase === "waiting") {
         return { ...state, players: state.players.filter((p) => p.id !== event.playerId) };
       }
-      // Forfeiting after the grace period is the caller's job (a timer sends "forfeit").
-      return updatePlayer(state, event.playerId, { connected: false });
+      // The deadline is shown to both players; sending the "forfeit" when it passes
+      // is the caller's job (a timer).
+      return updatePlayer(state, event.playerId, {
+        connected: false,
+        forfeitsAt: now + RECONNECT_GRACE_MS,
+      });
     }
 
     case "progress": {

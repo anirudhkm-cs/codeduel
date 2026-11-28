@@ -9,8 +9,10 @@ const schema = z.object({
   JUDGE0_AUTH_TOKEN: z.string().optional(),
   CORS_ORIGIN: z.string().default("http://localhost:5173"),
   REDIS_URL: z.string().default("redis://localhost:6379"),
-  /** Submissions each worker process judges at once. */
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(2),
+  GITHUB_CLIENT_ID: z.string().min(1).optional(),
+  GITHUB_CLIENT_SECRET: z.string().min(1).optional(),
+  GITHUB_CALLBACK_URL: z.string().url().default("http://localhost:5173/api/auth/github/callback"),
 });
 
 export type Config = z.infer<typeof schema>;
@@ -21,6 +23,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(
       "EXECUTOR=local runs untrusted code on the host and is not allowed in production. Use EXECUTOR=judge0.",
     );
+  }
+  if (config.NODE_ENV === "production" && (!config.GITHUB_CLIENT_ID || !config.GITHUB_CLIENT_SECRET)) {
+    throw new Error("GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET are required in production.");
   }
   return config;
 }

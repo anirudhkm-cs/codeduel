@@ -17,9 +17,15 @@ export function ProblemList() {
         <h1>
           Practice now.
           <br />
-          <span className="accent">Duel soon.</span>
+          <Link to="/duel" className="accent">
+            Duel now.
+          </Link>
         </h1>
-        <p>Solve problems against hidden tests. Head-to-head matches are on the way.</p>
+        <p>Solve problems against hidden tests, or challenge a friend to a head-to-head race.</p>
+        <p className="muted">
+          Signing in is optional: guests can still duel. Only signed-in players are rated
+          and appear on the leaderboard.
+        </p>
       </section>
 
       {error && <p className="error-box">Couldn't load problems: {error}. Is the API running?</p>}

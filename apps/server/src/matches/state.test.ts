@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { COUNTDOWN_MS, initialState, MATCH_DURATION_MS, reduce, type MatchEvent, type MatchState } from "./state.js";
+import {
+  COUNTDOWN_MS,
+  initialState,
+  MATCH_DURATION_MS,
+  RECONNECT_GRACE_MS,
+  reduce,
+  type MatchEvent,
+  type MatchState,
+} from "./state.js";
 
 const T0 = 1_000_000;
 
@@ -46,8 +54,8 @@ describe("join", () => {
   it("adds players with fresh state", () => {
     const state = waiting();
     expect(state.players).toEqual([
-      { id: "a", name: "Alice", ready: false, connected: true, passed: 0, total: 0 },
-      { id: "b", name: "Bob", ready: false, connected: true, passed: 0, total: 0 },
+      { id: "a", name: "Alice", ready: false, connected: true, forfeitsAt: null, passed: 0, total: 0 },
+      { id: "b", name: "Bob", ready: false, connected: true, forfeitsAt: null, passed: 0, total: 0 },
     ]);
   });
 
@@ -107,7 +115,7 @@ describe("disconnect / reconnect", () => {
   it("marks a player disconnected once the match has started", () => {
     const state = reduce(active(), { type: "disconnect", playerId: "a" }, T0);
     expect(state.players).toHaveLength(2);
-    expect(player(state, "a")?.connected).toBe(false);
+    expect(player(state, "a")).toMatchObject({ connected: false, forfeitsAt: T0 + RECONNECT_GRACE_MS });
   });
 
   it("marks a player connected again on reconnect", () => {
@@ -115,7 +123,7 @@ describe("disconnect / reconnect", () => {
       { type: "disconnect", playerId: "a" },
       { type: "reconnect", playerId: "a" },
     ]);
-    expect(player(state, "a")?.connected).toBe(true);
+    expect(player(state, "a")).toMatchObject({ connected: true, forfeitsAt: null });
   });
 
   it("ignores unknown players", () => {

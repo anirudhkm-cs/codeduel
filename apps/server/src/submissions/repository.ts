@@ -9,10 +9,14 @@ export interface NewSubmission {
   language: LanguageId;
   source: string;
   mode: JudgeMode;
+  matchId?: string;
+  playerId?: string;
 }
 
-export interface Submission extends NewSubmission {
+export interface Submission extends Omit<NewSubmission, "matchId" | "playerId"> {
   id: string;
+  matchId: string | null;
+  playerId: string | null;
   status: SubmissionStatus;
   /** Set once status is 'done'. */
   result: JudgeResult | null;
@@ -37,10 +41,10 @@ export class PgSubmissionRepository implements SubmissionRepository {
 
   async create(s: NewSubmission): Promise<{ id: string; createdAt: Date }> {
     const { rows } = await this.pool.query(
-      `INSERT INTO submissions (problem_id, language, source, mode, status)
-       VALUES ($1, $2, $3, $4, 'queued')
+      `INSERT INTO submissions (problem_id, language, source, mode, status, match_id, player_id)
+       VALUES ($1, $2, $3, $4, 'queued', $5, $6)
        RETURNING id, created_at AS "createdAt"`,
-      [s.problemId, s.language, s.source, s.mode],
+      [s.problemId, s.language, s.source, s.mode, s.matchId ?? null, s.playerId ?? null],
     );
     return rows[0];
   }
@@ -50,6 +54,7 @@ export class PgSubmissionRepository implements SubmissionRepository {
     if (!UUID.test(id)) return null;
     const { rows } = await this.pool.query(
       `SELECT id, problem_id AS "problemId", language, source, mode, status, result, error,
+              match_id AS "matchId", player_id AS "playerId",
               created_at AS "createdAt"
        FROM submissions WHERE id = $1`,
       [id],

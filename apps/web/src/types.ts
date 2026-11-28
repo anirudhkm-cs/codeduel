@@ -62,3 +62,107 @@ export interface JudgeResult {
   compileOutput?: string;
   tests: TestResult[];
 }
+
+// Duels (Milestone 3). Mirrors apps/server/src/matches/{state,manager,socket}.ts.
+
+export type MatchPhase = "waiting" | "countdown" | "active" | "finished";
+
+export interface PlayerState {
+  /** Public id (a hash of the player's secret token). */
+  id: string;
+  name: string;
+  ready: boolean;
+  connected: boolean;
+  /** When a disconnected player forfeits (server clock); null while connected. */
+  forfeitsAt: number | null;
+  passed: number;
+  total: number;
+}
+
+export interface MatchState {
+  phase: MatchPhase;
+  players: PlayerState[];
+  /** Server clock, ms since epoch. */
+  startsAt: number | null;
+  endsAt: number | null;
+  winnerId: string | null;
+  endReason: "solved" | "timeout" | "forfeit" | null;
+}
+
+/** Every match:state broadcast and the join ack carry this. */
+export interface MatchView {
+  code: string;
+  state: MatchState;
+  /** The server's clock when this was sent, for working out our clock offset. */
+  serverNow: number;
+}
+
+export type JoinResult = { you: string; view: MatchView } | { error: string };
+
+export interface ClientToServerEvents {
+  "match:join": (code: string, ack: (result: JoinResult) => void) => void;
+  "match:ready": (code: string) => void;
+  "match:forfeit": (code: string) => void;
+}
+
+export interface ServerToClientEvents {
+  "match:state": (view: MatchView) => void;
+}
+
+/** GET /api/matches/:code. Not the same as MatchView (the socket payload). */
+export interface MatchInfo {
+  code: string;
+  phase: MatchPhase;
+  startsAt: number | null;
+  endsAt: number | null;
+  winnerId: string | null;
+  endReason: MatchState["endReason"];
+  /** Only once the match is active or finished. */
+  problem?: Pick<ProblemSummary, "slug" | "title" | "difficulty">;
+}
+
+
+// Accounts (Milestone 4). Mirrors apps/server/src/users/repository.ts and users/routes.ts.
+
+/** GET /api/users/:login */
+export interface UserProfile {
+  login: string;
+  name: string | null;
+  avatarUrl: string | null;
+  rating: number;
+  ratedMatches: number;
+}
+
+/** One finished match, from the profile owner's side. */
+export interface MatchHistoryEntry {
+  matchId: string;
+  /** ISO string. */
+  endedAt: string;
+  problemSlug: string;
+  problemTitle: string;
+  opponentName: string;
+  /** Null when the opponent was a guest: there's no profile to link to. */
+  opponentLogin: string | null;
+  result: "won" | "lost" | "draw";
+  reason: "solved" | "timeout" | "forfeit";
+  /** Null for unrated matches. */
+  ratingChange: number | null;
+}
+
+/** GET /api/users/:login/matches */
+export interface MatchHistoryPage {
+  matches: MatchHistoryEntry[];
+  /** Pass back as `before` for the next page; null on the last page. */
+  nextCursor: string | null;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  login: string;
+  name: string | null;
+  avatarUrl: string | null;
+  rating: number;
+  ratedMatches: number;
+}
+
+export type Me = { id: string; login: string; name: string | null; avatarUrl: string | null; rating: number };

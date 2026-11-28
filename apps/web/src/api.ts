@@ -1,7 +1,20 @@
-import type { Language, Problem, ProblemSummary, Submission } from "./types";
+import type {
+  Language,
+  LeaderboardEntry,
+  MatchHistoryPage,
+  MatchInfo,
+  Me,
+  Problem,
+  ProblemSummary,
+  Submission,
+  UserProfile,
+} from "./types";
 
 // In dev, Vite proxies /api to the server. In production set VITE_API_URL.
 const BASE = import.meta.env.VITE_API_URL ?? "";
+
+/** Starts GitHub sign-in. A full page navigation, not a fetch: it leaves the app for GitHub. */
+export const signInUrl = `${BASE}/api/auth/github`;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
@@ -9,8 +22,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { "Content-Type": "application/json", ...init?.headers },
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.error ?? `Request failed (${res.status})`);
+  if (!res.ok) throw new ApiError(body.error ?? `Request failed (${res.status})`, res.status);
   return body as T;
+}
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "ApiError";
+  }
 }
 
 export const api = {
@@ -18,9 +38,32 @@ export const api = {
   problems: () => request<ProblemSummary[]>("/api/problems"),
   problem: (slug: string) => request<Problem>(`/api/problems/${slug}`),
   /** Queues a submission; the response is just its id and status "queued". */
-  submit: (body: { problemSlug: string; language: string; source: string; mode: "run" | "submit" }) =>
-    request<Submission>("/api/submissions", { method: "POST", body: JSON.stringify(body) }),
+  /** Match submissions also need `matchCode` and the player's guest token. */
+  submit: (
+    body: { problemSlug: string; language: string; source: string; mode: "run" | "submit"; matchCode?: string },
+    token?: string,
+  ) =>
+    request<Submission>("/api/submissions", {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: token ? { "X-Guest-Token": token } : undefined,
+    }),
   submission: (id: string) => request<Submission>(`/api/submissions/${id}`),
+  /** Creates a duel room with a random problem; returns its invite code. */
+  createMatch: () => request<{ code: string }>("/api/matches", { method: "POST" }),
+  match: (code: string) => request<MatchInfo>(`/api/matches/${encodeURIComponent(code)}`),
+  me: () => request<Me>("/api/me"),
+  logout: () => request<void>("/api/auth/logout", { method: "POST" }),
+  /** Claims this browser's guest matches for the signed-in user. */
+  linkGuest: (token: string) =>
+    request<void>("/api/me/link-guest", { method: "POST", headers: { "X-Guest-Token": token } }),
+  user: (login: string) => request<UserProfile>(`/api/users/${encodeURIComponent(login)}`),
+  userMatches: (login: string, before?: string) => {
+    const qs = before ? `?${new URLSearchParams({ before })}` : "";
+    return request<MatchHistoryPage>(`/api/users/${encodeURIComponent(login)}/matches${qs}`);
+  },
+  /** Top 50 users with at least one rated match. */
+  leaderboard: () => request<LeaderboardEntry[]>("/api/leaderboard"),
 };
 
 const isFinished = (s: Submission) => s.status === "done" || s.status === "failed";

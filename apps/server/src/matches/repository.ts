@@ -71,7 +71,8 @@ export class PgMatchRepository implements MatchRepository {
   async saveState(matchId: string, state: MatchState): Promise<void> {
     await this.pool.query(
       `UPDATE matches
-       SET phase = $2, starts_at = $3, ends_at = $4, winner_id = $5, end_reason = $6
+       SET phase = $2, starts_at = $3, ends_at = $4, winner_id = $5, end_reason = $6,
+           ended_at = CASE WHEN $2 = 'finished' THEN COALESCE(ended_at, now()) ELSE ended_at END
        WHERE id = $1`,
       [matchId, state.phase, toDate(state.startsAt), toDate(state.endsAt), state.winnerId, state.endReason],
     );

@@ -1,20 +1,17 @@
 import { Router } from "express";
 import { z } from "zod";
+import { resolveIdentity } from "../auth/identity.js";
+import { SESSION_COOKIE } from "../auth/routes.js";
 import { wrap } from "../http/wrap.js";
 import type { JudgeMode, JudgeResult } from "../judge/judge.js";
 import { LANGUAGE_IDS } from "../judge/languages.js";
 import type { LanguageId } from "../judge/types.js";
+import type { SubmissionTarget } from "../matches/manager.js";
 import type { ProblemRepository } from "../problems/repository.js";
+import type { UserRepository } from "../users/repository.js";
 import type { SubmissionQueue } from "./queue.js";
 import type { Submission, SubmissionRepository, SubmissionStatus } from "./repository.js";
 import type { SubmissionUpdates } from "./updates.js";
-
-export interface SubmissionDeps {
-  problems: ProblemRepository;
-  submissions: SubmissionRepository;
-  queue: SubmissionQueue;
-  updates: SubmissionUpdates;
-}
 
 /** What clients see of a submission. Never includes the source or internal errors. */
 export interface SubmissionView {
@@ -23,6 +20,26 @@ export interface SubmissionView {
   status: SubmissionStatus;
   result?: JudgeResult;
   error?: string;
+}
+
+/** The part of the match manager this route needs. */
+export interface MatchGate {
+  /** Which of these ids already plays in the match (see Identity.playerIds). */
+  playerIn(code: string, ids: readonly string[]): string | undefined;
+  submissionTarget(code: string, playerId: string): SubmissionTarget;
+  /** A submit was accepted for this match: time-up should wait (briefly) for its result. */
+  submissionQueued(matchId: string, submissionId: string): void;
+  /** It will never be judged after all (the enqueue failed). */
+  submissionDropped(matchId: string, submissionId: string): void;
+}
+
+export interface SubmissionDeps {
+  problems: ProblemRepository;
+  submissions: SubmissionRepository;
+  queue: SubmissionQueue;
+  updates: SubmissionUpdates;
+  matchGate: MatchGate;
+  users: UserRepository;
 }
 
 export function toView(s: Submission): SubmissionView {
@@ -47,6 +64,7 @@ const submissionSchema = z.object({
     .min(1, "Source code is empty")
     .refine((s) => Buffer.byteLength(s) <= MAX_SOURCE_BYTES, "Source code is larger than 64 KB"),
   mode: z.enum(["run", "submit"]),
+  matchCode: z.string().optional(),
 });
 
 /** Mounted at /api/submissions. */
@@ -67,20 +85,58 @@ export function submissionRoutes(deps: SubmissionDeps): Router {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid request" });
         return;
       }
-      const { problemSlug, language, source, mode } = parsed.data;
+      const { problemSlug, language, source, mode, matchCode } = parsed.data;
+
+      // Match submissions: who is asking (token), then whether they may submit (gate).
+      let match: { matchId: string; playerId: string } | undefined;
+      let matchProblemId: number | undefined;
+      if (matchCode !== undefined) {
+        const identity = await resolveIdentity(deps.users, {
+          sessionToken: req.cookies?.[SESSION_COOKIE],
+          guestToken: req.get("X-Guest-Token"),
+        });
+        if (!identity) {
+          res.status(401).json({ error: "Sign in or send a guest token for match submissions" });
+          return;
+        }
+        // The player is whoever the cookie or token says, never a playerId sent in the body,
+        // and keeps the id they joined this match with.
+        const playerId = deps.matchGate.playerIn(matchCode, identity.playerIds) ?? identity.playerId;
+
+        const target = deps.matchGate.submissionTarget(matchCode, playerId);
+        if ("error" in target) {
+          res.status(target.status).json({ error: target.error });
+          return;
+        }
+        match = { matchId: target.matchId, playerId };
+        matchProblemId = target.problemId;
+      }
 
       const problem = await deps.problems.getBySlug(problemSlug);
       if (!problem) {
         res.status(404).json({ error: "Problem not found" });
         return;
       }
+      // Checked after the gate, so strangers can't use it to learn a match's problem.
+      if (matchProblemId !== undefined && matchProblemId !== problem.id) {
+        res.status(400).json({ error: "This match is for a different problem" });
+        return;
+      }
 
-      const saved = await deps.submissions.create({ problemId: problem.id, language, source, mode });
+      const saved = await deps.submissions.create({ problemId: problem.id, language, source, mode, ...match });
+
+      // Before enqueueing: a fast judge could otherwise finish before the match knows to wait for it.
+      // Only submits count toward a match; sample runs never do.
+      const countsFor = mode === "submit" ? match?.matchId : undefined;
+      if (countsFor) deps.matchGate.submissionQueued(countsFor, saved.id);
+
       try {
         await deps.queue.enqueue(saved.id);
       } catch (err) {
         console.error(`Could not enqueue submission ${saved.id}`, err);
         await deps.submissions.fail(saved.id, `enqueue failed: ${(err as Error).message}`);
+        // It will never produce a result, so the match mustn't wait for one.
+        if (countsFor) deps.matchGate.submissionDropped(countsFor, saved.id);
         res.status(503).json({ error: "The judge is busy or offline. Please try again." });
         return;
       }

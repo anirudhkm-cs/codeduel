@@ -1,17 +1,33 @@
 import type { AddressInfo } from "node:net";
 import request from "supertest";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
 import { processSubmission } from "./submissions/process.js";
 import { LocalSubmissionUpdates } from "./submissions/updates.js";
-import { executor, ManualQueue, MemorySubmissionRepository, problems } from "./testing/fakes.js";
+import {
+  executor,
+  ManualQueue,
+  MemoryMatchRepository,
+  MemorySubmissionRepository,
+  MemoryUserRepository,
+  noMatches,
+  problems,
+} from "./testing/fakes.js";
 
 function setup() {
   const submissions = new MemorySubmissionRepository();
   const queue = new ManualQueue();
   const updates = new LocalSubmissionUpdates();
-  const app = createApp({ problems, submissions, queue, updates, executorName: "fake" });
-  /** Stand-in for the worker: judge everything queued so far. */
+  const app = createApp({
+    problems,
+    matches: new MemoryMatchRepository(),
+    matchGate: noMatches,
+    submissions,
+    queue,
+    updates,
+    users: new MemoryUserRepository(),
+    executorName: "fake",
+  });
   const drain = async () => {
     for (const id of queue.ids.splice(0)) {
       await processSubmission({ problems, submissions, executor, updates }, id, { finalAttempt: true });
@@ -84,7 +100,10 @@ describe("submissions", () => {
   it("returns 503 and marks the submission failed when the queue is down", async () => {
     const { app, queue, submissions } = setup();
     queue.failWith = new Error("redis down");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {}); // the route logs it on purpose
     const res = await submit(app, "ok", "submit");
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
     expect(res.status).toBe(503);
     expect([...submissions.rows.values()][0]).toMatchObject({ status: "failed" });
   });
@@ -107,7 +126,6 @@ describe("submission events (SSE)", () => {
   const servers: { close(): void }[] = [];
   afterEach(() => servers.splice(0).forEach((s) => s.close()));
 
-  /** Starts the app on a random port and opens the event stream with fetch. */
   async function openStream(app: ReturnType<typeof setup>["app"], id: string) {
     const server = app.listen(0);
     servers.push(server);
