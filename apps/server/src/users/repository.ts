@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { userPlayerId } from "../auth/identity.js";
 import { newRatings } from "../ratings/elo.js";
 
 // github_id is BIGINT, which pg returns as a string. The cast makes it a JS number
@@ -127,6 +128,12 @@ export class PgUserRepository implements UserRepository {
            SET login = EXCLUDED.login, name = EXCLUDED.name, avatar_url = EXCLUDED.avatar_url
          RETURNING ${COLUMNS}`,
         [profile.githubId, profile.login, profile.name, profile.avatarUrl],
+      );
+      // The seat id a signed-in user plays as. Linking it here, with the user, means rating
+      // and history (which both go through player_links) never miss it.
+      await client.query(
+        `INSERT INTO player_links (player_id, user_id) VALUES ($1, $2) ON CONFLICT (player_id) DO NOTHING`,
+        [userPlayerId(rows[0]!.id), rows[0]!.id],
       );
       await client.query("COMMIT");
       return rows[0]!;
@@ -296,6 +303,8 @@ export class PgUserRepository implements UserRepository {
          LEFT JOIN users ou ON ou.id = opl.user_id
         WHERE pl.user_id = $1
           AND m.phase = 'finished' AND m.ended_at IS NOT NULL
+          -- No-shows and restart-aborted matches have no result: they aren't games played.
+          AND m.end_reason NOT IN ('no_show', 'aborted')
           -- Both seats being this user (two linked guest ids) isn't a duel: leave it out.
           AND opl.user_id IS DISTINCT FROM $1
           AND ($2::timestamptz IS NULL OR (m.ended_at, m.id) < ($2::timestamptz, $3::uuid))

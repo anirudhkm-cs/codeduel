@@ -155,6 +155,10 @@ button.ghost:hover { color: var(--text); }
 .lobby label input { text-transform: none; letter-spacing: normal; font-size: 15px; }
 .lobby h1 { margin: 0; font-size: 22px; }
 
+.queue { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); }
+.queue h2 { margin: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); }
+.queue p { margin: 0; }
+
 /* ---------- match room ---------- */
 .match-room { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .match-bar {

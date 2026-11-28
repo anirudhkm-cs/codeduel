@@ -48,8 +48,10 @@ export class MatchManager {
     if (!match) {
       const record = await this.deps.matches.getByCode(key);
       if (!record) return { error: "Match not found" };
+      if (record.endReason === "aborted") {
+        return { error: "Match interrupted: the server restarted. No rating change." };
+      }
       if (record.phase !== "waiting") return { error: "Match is no longer available" };
-
       match = this.live.get(key);
       if (!match) {
         match = { record, state: initialState(), graceTimers: new Map(), pending: new Map() };
@@ -77,6 +79,40 @@ export class MatchManager {
     return this.view(match);
   }
 
+  async seat(
+    code: string,
+    a: { id: string; name: string },
+    b: { id: string; name: string },
+  ): Promise<MatchView | { error: string }> {
+    const key = code.trim().toUpperCase();
+    if (this.live.has(key)) return { error: "Match is already live" };
+
+    const record = await this.deps.matches.getByCode(key);
+    if (!record) return { error: "Match not found" };
+    if (record.phase !== "waiting") return { error: "Match is no longer available" };
+    // Check again: someone may have made it live while we were awaiting.
+    if (this.live.has(key)) return { error: "Match is already live" };
+
+    const match: LiveMatch = { record, state: initialState(), graceTimers: new Map(), pending: new Map() };
+    this.live.set(record.inviteCode, match);
+
+    this.dispatch(match, { type: "seat", players: [a, b] });
+    if (match.state.players.length !== 2) {
+      // The reducer said no (for example, a.id === b.id).
+      this.unseat(match);
+      return { error: "Could not seat players" };
+    }
+
+    try {
+      await this.deps.matches.addPlayer(record.id, a.id, a.name);
+      await this.deps.matches.addPlayer(record.id, b.id, b.name);
+    } catch (err) {
+      this.unseat(match);
+      throw err;
+    }
+    return this.view(match);
+  }
+
   ready(code: string, playerId: string): void {
     const match = this.find(code);
     if (match) this.dispatch(match, { type: "ready", playerId });
@@ -93,10 +129,11 @@ export class MatchManager {
 
     this.dispatch(match, { type: "disconnect", playerId });
 
+    if (match.state.phase === "waiting") return;
     const player = match.state.players.find((p) => p.id === playerId);
     if (!player || player.connected) return;
 
-    clearTimeout(match.graceTimers.get(playerId)); 
+    clearTimeout(match.graceTimers.get(playerId));
     match.graceTimers.set(
       playerId,
       setTimeout(() => {
@@ -156,6 +193,15 @@ export class MatchManager {
     if (!this.waitingForResults(match)) this.dispatch(match, { type: "tick" });
   }
 
+  unfinishedMatchFor(ids: readonly string[]): string | undefined {
+    for (const [code, match] of this.live) {
+      if (match.state.phase !== "finished" && match.state.players.some((p) => ids.includes(p.id))) {
+        return code;
+      }
+    }
+    return undefined;
+  }
+
   private dispatch(match: LiveMatch, event: MatchEvent, at = this.now()): void {
     const prev = match.state;
     const next = reduce(prev, event, at);
@@ -178,7 +224,9 @@ export class MatchManager {
     clearTimeout(match.timer);
     match.timer = undefined;
 
-    if (next.phase === "countdown" && next.startsAt !== null) {
+    if (next.phase === "waiting" && next.arriveBy !== null) {
+      this.scheduleTick(match, next.arriveBy);
+    } else if (next.phase === "countdown" && next.startsAt !== null) {
       this.scheduleTick(match, next.startsAt);
     } else if (next.phase === "active" && next.endsAt !== null) {
       this.scheduleTick(match, next.endsAt);
@@ -228,5 +276,11 @@ export class MatchManager {
   private findById(matchId: string): LiveMatch | undefined {
     for (const match of this.live.values()) if (match.record.id === matchId) return match;
     return undefined;
+  }
+
+  private unseat(match: LiveMatch): void {
+    clearTimeout(match.timer);
+    match.timer = undefined;
+    if (this.live.get(match.record.inviteCode) === match) this.live.delete(match.record.inviteCode);
   }
 }

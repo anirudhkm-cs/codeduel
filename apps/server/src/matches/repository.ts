@@ -29,6 +29,8 @@ export interface MatchRepository {
   addPlayer(matchId: string, playerId: string, name: string): Promise<void>;
   /** Saves phase, times, winner and end reason from the state machine. */
   saveState(matchId: string, state: MatchState): Promise<void>;
+  
+  abortUnfinished(): Promise<number>;
 }
 
 export class PgMatchRepository implements MatchRepository {
@@ -76,6 +78,15 @@ export class PgMatchRepository implements MatchRepository {
        WHERE id = $1`,
       [matchId, state.phase, toDate(state.startsAt), toDate(state.endsAt), state.winnerId, state.endReason],
     );
+  }
+
+  async abortUnfinished(): Promise<number> {
+    const { rowCount } = await this.pool.query(
+      `UPDATE matches
+          SET phase = 'finished', end_reason = 'aborted', winner_id = NULL, ended_at = now()
+        WHERE phase <> 'finished'`,
+    );
+    return rowCount ?? 0;
   }
 }
 

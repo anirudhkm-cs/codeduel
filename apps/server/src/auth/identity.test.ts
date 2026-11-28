@@ -38,7 +38,8 @@ describe("resolveIdentity", () => {
 
   it("never writes: linking happens at sign-in and in /api/me/link-guest", async () => {
     const { users } = await signedIn();
+    const linksBefore = new Map(users.links); // just the user's own u_ seat
     await resolveIdentity(users, { sessionToken: "sess", guestToken: GUEST });
-    expect(users.links.size).toBe(0);
+    expect(users.links).toEqual(linksBefore);
   });
 });

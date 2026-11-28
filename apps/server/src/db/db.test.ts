@@ -133,6 +133,15 @@ describe.skipIf(!url)("database", { timeout: 20_000 }, () => {
     expect(first).toBeInstanceOf(Date);
     await matches.saveState(match.id, finished);
     expect(await endedAt()).toEqual(first);
+
+    // Startup cleanup: unfinished matches end as aborted, finished ones are left alone.
+    // (This also aborts any other unfinished match in this database, as a restart would.)
+    const stuck = await matches.create(problem!.id);
+    await matches.addPlayer(stuck.id, "p1", "Alice");
+    expect(await matches.abortUnfinished()).toBeGreaterThanOrEqual(1);
+    expect(await matches.getByCode(stuck.inviteCode)).toMatchObject({ phase: "finished", endReason: "aborted", winnerId: null });
+    expect(await matches.getByCode(match.inviteCode)).toMatchObject({ endReason: "solved", winnerId: "p1" });
+    expect(await endedAt()).toEqual(first);
   });
 
   it("upserts users, manages sessions, links players and ranks", async () => {
@@ -158,6 +167,8 @@ describe.skipIf(!url)("database", { timeout: 20_000 }, () => {
       expect(again.id).toBe(first.id);
       expect(again.login).toBe(`a2-${tag}`);
       expect(await users.getById(first.id)).toEqual(again);
+      // Every user owns their u_ seat from the start, so rating and history find it.
+      expect(await users.usersForPlayers([`u_${first.id}`])).toEqual(new Map([[`u_${first.id}`, first.id]]));
 
       // A login freed by a rename (any case) can be taken by someone else; the old holder's is parked.
       const taker = await upsert({ githubId: gh(), login: `A2-${tag}`, name: null, avatarUrl: null });
@@ -295,12 +306,15 @@ describe.skipIf(!url)("database", { timeout: 20_000 }, () => {
       // Same ended_at on purpose: the id tiebreaker has to keep paging correct.
       const lost = await play(`a2-${tag}`, `g-${tag}`, "Guest", `g-${tag}`, "forfeit", "2026-01-02T00:00:00Z");
       const draw = await play(`a1-${tag}`, `b-${tag}`, "Bob", null, "timeout", "2026-01-02T00:00:00Z");
+      // Nobody played these: no result, so they're left out of history.
+      await play(`a1-${tag}`, `b-${tag}`, "Bob", null, "no_show", "2026-01-04T00:00:00Z");
+      await play(`a1-${tag}`, `b-${tag}`, "Bob", null, "aborted", "2026-01-04T00:00:00Z");
       const unfinished = await matches.create(problem!.id);
       ids.push(unfinished.id);
       await matches.addPlayer(unfinished.id, `a1-${tag}`, "Alice");
 
       const all = await users.matchHistory(alice.id, { limit: 10 });
-      expect(all).toHaveLength(3); // the unfinished match is left out
+      expect(all).toHaveLength(3); // the unfinished, no-show and aborted matches are left out
       expect(all[0]!.matchId).toBe(won); // newest first
       const byId = new Map(all.map((e) => [e.matchId, e]));
       expect(byId.get(won)).toMatchObject({

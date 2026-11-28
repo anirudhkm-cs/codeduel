@@ -85,8 +85,10 @@ export interface MatchState {
   /** Server clock, ms since epoch. */
   startsAt: number | null;
   endsAt: number | null;
+  /** Set for matches made by the queue: both players must arrive by then. */
+  arriveBy: number | null;
   winnerId: string | null;
-  endReason: "solved" | "timeout" | "forfeit" | null;
+  endReason: "solved" | "timeout" | "forfeit" | "no_show" | "aborted" | null;
 }
 
 /** Every match:state broadcast and the join ack carry this. */
@@ -166,3 +168,28 @@ export interface LeaderboardEntry {
 }
 
 export type Me = { id: string; login: string; name: string | null; avatarUrl: string | null; rating: number };
+
+export interface QueueStatus {
+  waitedMs: number;
+  /** The rating range we're currently searching (± this many points). */
+  window: number;
+}
+
+export type QueueJoinResult =
+  | { ok: true; status: QueueStatus | null }
+  /** `code`: the unfinished match they're already in, to send them back to. */
+  | { error: string; code?: string };
+
+export interface ClientToServerEvents {
+  "match:join": (code: string, ack: (result: JoinResult) => void) => void;
+  "match:ready": (code: string) => void;
+  "match:forfeit": (code: string) => void;
+  "queue:join": (ack: (result: QueueJoinResult) => void) => void;
+  "queue:leave": () => void;
+}
+
+export interface ServerToClientEvents {
+  "match:state": (view: MatchView) => void;
+  "queue:status": (status: QueueStatus) => void;
+  "queue:matched": (match: { code: string }) => void;
+}

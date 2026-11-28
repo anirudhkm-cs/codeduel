@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryMatchRepository } from "../testing/fakes.js";
 import { FINISHED_CLEANUP_MS, JUDGE_GRACE_MS, MatchManager, RECONNECT_GRACE_MS, type MatchView } from "./manager.js";
-import { COUNTDOWN_MS, MATCH_DURATION_MS } from "./state.js";
+import { ARRIVAL_MS, COUNTDOWN_MS, MATCH_DURATION_MS } from "./state.js";
 
 const T0 = 1_000_000;
 
@@ -399,4 +399,60 @@ describe("results judged by submit time", () => {
   });
 });
 
+describe("seat", () => {
+  it("ends as a no-show when nobody arrives within ARRIVAL_MS, and calls onFinished", async () => {
+    const matches = new MemoryMatchRepository();
+    const changes: MatchView[] = [];
+    const finished: (string | null)[] = [];
+    const manager = new MatchManager({
+      matches,
+      onChange: (v) => changes.push(v),
+      onFinished: (_record, state) => {
+        finished.push(state.endReason);
+      },
+    });
+    const record = await matches.create(1);
+    ok(await manager.seat(record.inviteCode, { id: "a", name: "Alice" }, { id: "b", name: "Bob" }));
 
+    await vi.advanceTimersByTimeAsync(ARRIVAL_MS - 1);
+    expect(last(changes).state.phase).toBe("waiting");
+    expect(finished).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0); // let saveState and onFinished run
+    expect(last(changes).state).toMatchObject({ phase: "finished", endReason: "no_show", winnerId: null });
+    expect(matches.rows.get(record.id)?.phase).toBe("finished");
+    expect(finished).toEqual(["no_show"]);
+  });
+
+  it("starts the countdown once both seated players arrive, and cancels the no-show", async () => {
+    const { manager, changes, code } = await setup();
+    ok(await manager.seat(code, { id: "a", name: "Alice" }, { id: "b", name: "Bob" }));
+
+    ok(await manager.join(code, "a", "Alice"));
+    manager.disconnect(code, "a"); // leaves before the start: keeps the seat
+    ok(await manager.join(code, "a", "Alice"));
+    ok(await manager.join(code, "b", "Bob"));
+    expect(last(changes).state.phase).toBe("countdown");
+
+    await vi.advanceTimersByTimeAsync(Math.max(ARRIVAL_MS, RECONNECT_GRACE_MS));
+    expect(last(changes).state).toMatchObject({ phase: "active", endReason: null });
+  });
+
+  it("tells players a match aborted by a restart is over", async () => {
+    const { manager, matches, code } = await setup();
+    await matches.abortUnfinished();
+    expect(await manager.join(code, "a", "Alice")).toEqual({
+      error: "Match interrupted: the server restarted. No rating change.",
+    });
+  });
+
+  it("doesn't let a third player join a seated match", async () => {
+    const { manager, matches, record, code } = await setup();
+    ok(await manager.seat(code, { id: "a", name: "Alice" }, { id: "b", name: "Bob" }));
+
+    expect(await manager.join(code, "c", "Carol")).toEqual({ error: "Match is full" });
+    expect(matches.players.get(record.id)?.has("c")).toBe(false);
+    expect(manager.playerIn(code, ["c"])).toBeUndefined();
+  });
+});

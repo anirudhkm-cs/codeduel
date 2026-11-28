@@ -156,6 +156,16 @@ export class MemoryMatchRepository implements MatchRepository {
       endReason: state.endReason,
     });
   }
+
+  async abortUnfinished(): Promise<number> {
+    let count = 0;
+    for (const [id, row] of this.rows) {
+      if (row.phase === "finished") continue;
+      this.rows.set(id, { ...row, phase: "finished", endReason: "aborted", winnerId: null });
+      count++;
+    }
+    return count;
+  }
 }
 
 /** Records enqueued ids; tests decide when (and whether) they get processed. */
@@ -191,12 +201,14 @@ export class MemoryUserRepository implements UserRepository {
     for (const user of this.users.values()) {
       if (user.githubId === p.githubId) {
         Object.assign(user, { login: p.login, name: p.name, avatarUrl: p.avatarUrl });
+        this.links.set(`u_${user.id}`, user.id);
         return { ...user };
       }
     }
     const id = `00000000-0000-4000-9000-${String(this.nextId++).padStart(12, "0")}`;
     const user: UserRecord = { id, ...p, rating: 1200, createdAt: new Date() };
     this.users.set(id, user);
+    this.links.set(`u_${id}`, id); // like Postgres: every user owns their u_ seat
     return { ...user };
   }
 
@@ -283,5 +295,4 @@ export class MemoryUserRepository implements UserRepository {
       .sort((x, y) => newestFirst({ endedAt: x.endedAt, id: x.matchId }, { endedAt: y.endedAt, id: y.matchId }))
       .slice(0, limit);
   }
-
 }

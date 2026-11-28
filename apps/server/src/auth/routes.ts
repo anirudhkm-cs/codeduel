@@ -4,7 +4,7 @@ import { wrap } from "../http/wrap.js";
 import { guestTokenSchema, playerIdFor } from "../matches/identity.js";
 import type { GithubProfile, UserRecord, UserRepository } from "../users/repository.js";
 import type { GithubOAuth } from "./github.js";
-import { sha256, userPlayerId } from "./identity.js";
+import { sha256 } from "./identity.js";
 
 const STATE_COOKIE = "oauth_state";
 export const SESSION_COOKIE = "session";
@@ -15,6 +15,7 @@ export interface AuthDeps {
   users: UserRepository;
   github?: GithubOAuth;
   secureCookies?: boolean;
+  onSignedOut?: (sessionHash: string) => void;
 }
 
 export async function currentUser(users: UserRepository, req: Request): Promise<UserRecord | null> {
@@ -57,7 +58,6 @@ export function authRoutes(deps: AuthDeps): Router {
         return res.status(502).json({ error: "GitHub sign-in failed. Please try again." });
       }
       const user = await deps.users.upsertFromGithub(profile);
-      await deps.users.linkPlayer(userPlayerId(user.id), user.id);
 
       const token = randomBytes(32).toString("hex");
       await deps.users.createSession(user.id, sha256(token), new Date(Date.now() + SESSION_TTL_MS));
@@ -82,7 +82,11 @@ export function authRoutes(deps: AuthDeps): Router {
     "/auth/logout",
     wrap(async (req, res) => {
       const token = req.cookies?.[SESSION_COOKIE] as string | undefined;
-      if (token) await deps.users.deleteSession(sha256(token));
+      if (token) {
+        const hash = sha256(token);
+        await deps.users.deleteSession(hash);
+        deps.onSignedOut?.(hash);
+      }
       res.clearCookie(SESSION_COOKIE, cookie);
       res.status(204).end();
     }),

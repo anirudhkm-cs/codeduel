@@ -2,8 +2,9 @@ import type { Server as HttpServer } from "node:http";
 import { parse as parseCookies } from "cookie";
 import { Server } from "socket.io";
 import { z } from "zod";
-import { resolveIdentity } from "../auth/identity.js";
+import { resolveIdentity, sha256 } from "../auth/identity.js";
 import { SESSION_COOKIE } from "../auth/routes.js";
+import type { QueueStatus } from "../matchmaking/queue.js";
 import type { UserRepository } from "../users/repository.js";
 import { guestTokenSchema } from "./identity.js";
 import { ManagerDeps, MatchManager, type MatchView } from "./manager.js";
@@ -11,17 +12,25 @@ import type { MatchRepository } from "./repository.js";
 
 export type JoinResult = { you: string; view: MatchView } | { error: string };
 
+export type QueueJoinResult =
+  | { ok: true; status: QueueStatus | null }
+  | { error: string; code?: string };
+
 export interface ClientToServerEvents {
   "match:join": (code: string, ack: (result: JoinResult) => void) => void;
   "match:ready": (code: string) => void;
   "match:forfeit": (code: string) => void;
+  "queue:join": (ack: (result: QueueJoinResult) => void) => void;
+  "queue:leave": () => void;
 }
 
 export interface ServerToClientEvents {
   "match:state": (view: MatchView) => void;
+  "queue:status": (status: QueueStatus) => void;
+  "queue:matched": (match: { code: string }) => void;
 }
 
-interface SocketData {
+export interface SocketData {
   /** The id to join a new match as. */
   playerId: string;
   /** Every id this person may already be playing as (see Identity.playerIds). */
@@ -29,7 +38,13 @@ interface SocketData {
   name: string;
   /** Matches this socket has joined → the player id it plays as there. */
   codes: Map<string, string>;
+  /** Signed-in user's id, or null for a guest. Fixed at the handshake. */
+  userId: string | null;
+  /** sha256 of the session cookie, so later events can check the session still exists. */
+  sessionHash: string | null;
 }
+
+export type MatchServer = Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 
 const authSchema = z.object({
   token: guestTokenSchema.optional(),
@@ -53,10 +68,7 @@ export function createMatchSockets(
     onFinished?: ManagerDeps["onFinished"];
   },
 ) {
-  const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(
-    httpServer,
-    { cors: { origin: deps.corsOrigin ?? true } },
-  );
+  const io: MatchServer = new Server(httpServer, { cors: { origin: deps.corsOrigin ?? true } });
 
   // The manager announces; we broadcast to everyone in that match's room.
   const manager = new MatchManager({
@@ -89,17 +101,22 @@ export function createMatchSockets(
       const header = socket.handshake.headers.cookie;
       const cookies = header ? parseCookies(header) : {};
 
-      const identity = await resolveIdentity(deps.users, {
-        sessionToken: cookies[SESSION_COOKIE],
-        guestToken: parsed.data.token,
-      });
+      const sessionToken = cookies[SESSION_COOKIE];
+      const identity = await resolveIdentity(deps.users, { sessionToken, guestToken: parsed.data.token });
       if (!identity) return next(new Error("Sign in or send a guest token"));
 
       // Signed in: the GitHub login is the name, whatever the client sent.
       const name = identity.user?.login ?? parsed.data.name;
       if (!name) return next(new Error("A display name is required"));
 
-      socket.data = { playerId: identity.playerId, playerIds: identity.playerIds, name, codes: new Map() };
+      socket.data = {
+        playerId: identity.playerId,
+        playerIds: identity.playerIds,
+        name,
+        codes: new Map(),
+        userId: identity.user?.id ?? null,
+        sessionHash: identity.user && sessionToken ? sha256(sessionToken) : null,
+      };
       next();
     } catch (err) {
       console.error("socket auth failed", err);

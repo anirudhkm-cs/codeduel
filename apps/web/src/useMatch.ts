@@ -55,6 +55,8 @@ export function useMatch(code: string): UseMatch {
       try {
         const result = await socket.emitWithAck("match:join", code);
         if ("error" in result) {
+          // On a rejoin, the match we were showing is gone (e.g. aborted by a restart): drop it.
+          setView(null);
           setError(result.error);
           return;
         }

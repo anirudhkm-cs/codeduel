@@ -25,7 +25,7 @@ const fakeGithub: GithubOAuth = {
   },
 };
 
-function setup(github: GithubOAuth | null = fakeGithub) {
+function setup(github: GithubOAuth | null = fakeGithub, onSignedOut?: (sessionHash: string) => void) {
   const users = new MemoryUserRepository();
   const app = createApp({
     problems,
@@ -37,6 +37,7 @@ function setup(github: GithubOAuth | null = fakeGithub) {
     users,
     github: github ?? undefined,
     executorName: "fake",
+    onSignedOut,
   });
   return { app, users };
 }
@@ -145,6 +146,17 @@ describe("/api/me and logout", () => {
     expect(res.status).toBe(204);
     expect(users.sessions.size).toBe(0);
     expect((await agent.get("/api/me")).status).toBe(401);
+  });
+
+  it("tells live sockets which session logged out", async () => {
+    const signedOut: string[] = [];
+    const { app, users } = setup(fakeGithub, (hash) => signedOut.push(hash));
+    const { agent, state } = await start(app);
+    await agent.get(`/api/auth/github/callback?code=good&state=${state}`);
+    const [hash] = [...users.sessions.keys()];
+
+    await agent.post("/api/auth/logout");
+    expect(signedOut).toEqual([hash]);
   });
 });
 

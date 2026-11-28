@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { wrap } from "../http/wrap.js";
 import type { Difficulty, Problem, ProblemRepository } from "../problems/repository.js";
+import { createMatch } from "./create.js";
 import type { MatchRecord, MatchRepository } from "./repository.js";
 import type { MatchPhase, MatchState } from "./state.js";
 
@@ -41,15 +42,15 @@ export function matchRoutes(deps: MatchDeps): Router {
   router.post(
     "/",
     wrap(async (_req, res) => {
-      const problem = await deps.problems.random();
-      if (!problem) {
+      const record = await createMatch(deps);
+      if (!record) {
         res.status(503).json({ error: "No problems available" });
         return;
       }
-      const record = await deps.matches.create(problem.id);
       res.status(201).json({ code: record.inviteCode });
     }),
   );
+
 
   router.get(
     "/:code",

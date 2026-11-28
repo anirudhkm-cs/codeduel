@@ -111,7 +111,7 @@ function Phase({ view, you, clockOffset, onReady }: {
   const { state } = view;
   switch (state.phase) {
     case "waiting":
-      return <Waiting state={state} you={you} code={view.code} onReady={onReady} />;
+      return <Waiting state={state} you={you} code={view.code} clockOffset={clockOffset} onReady={onReady} />;
     case "countdown":
       return (
         <section>
@@ -148,10 +148,11 @@ function DisconnectNotice({ player, you, clockOffset }: {
   );
 }
 
-function Waiting({ state, you, code, onReady }: {
+function Waiting({ state, you, code, clockOffset, onReady }: {
   state: MatchState;
   you: string | null;
   code: string;
+  clockOffset: number;
   onReady: () => void;
 }) {
   const me = state.players.find((p) => p.id === you);
@@ -160,6 +161,28 @@ function Waiting({ state, you, code, onReady }: {
 
   // Clear a pending "Copied!" reset if we unmount (e.g. countdown starts).
   useEffect(() => () => clearTimeout(timerRef.current), []);
+
+  // Queue match: the server starts it once both players connect, so there's no Ready and no code.
+  if (state.arriveBy !== null) {
+    return (
+      <section>
+        <p>
+          Rated match: starting when both players are here{" "}
+          <Countdown target={state.arriveBy} clockOffset={clockOffset} />
+        </p>
+        <ul>
+          {state.players.map((p) => (
+            <li key={p.id}>
+              {p.name}
+              {p.id === you && " (you)"}
+              {" · "}
+              {p.connected ? "here" : "on the way"}
+            </li>
+          ))}
+        </ul>
+      </section>
+    );
+  }
 
   function copyLink() {
     navigator.clipboard
@@ -208,7 +231,14 @@ function Finished({ state, you }: { state: MatchState; you: string | null }) {
 
   let headline: string;
   let subtitle: string;
-  if (state.endReason === "timeout") {
+  if (state.endReason === "no_show") {
+    // Called off before it started: whoever never connected is the one who didn't arrive.
+    const iArrived = state.players.find((p) => p.id === you)?.connected ?? false;
+    headline = "Match called off";
+    subtitle = iArrived
+      ? "Your opponent didn't show up. No rating change."
+      : "You didn't open the room in time. No rating change.";
+  } else if (state.endReason === "timeout") {
     headline = "Time's up";
     subtitle = "Nobody solved it in time";
   } else {
@@ -233,7 +263,7 @@ function Finished({ state, you }: { state: MatchState; you: string | null }) {
           </li>
         ))}
       </ul>
-      <Link to="/duel">Back to lobby</Link>
+      <Link to="/duel">{state.endReason === "no_show" ? "Find another match" : "Back to lobby"}</Link>
     </section>
   );
 }

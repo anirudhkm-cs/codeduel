@@ -4,6 +4,8 @@ export const COUNTDOWN_MS = 5_000;
 export const MATCH_DURATION_MS = 15 * 60_000;
 /** How long a player who dropped mid-match has to come back before they forfeit. */
 export const RECONNECT_GRACE_MS = 30_000;
+/** How long players seated by the queue have to open the room. */
+export const ARRIVAL_MS = 15_000;
 
 export interface PlayerState {
   id: string;
@@ -22,12 +24,15 @@ export interface MatchState {
   players: PlayerState[];
   startsAt: number | null;
   endsAt: number | null;
+  /** Seated by the queue: both must connect by then, or it's a no-show. Null for invite-code matches. */
+  arriveBy: number | null;
   winnerId: string | null;
-  endReason: "solved" | "timeout" | "forfeit" | null;
+  endReason: "solved" | "timeout" | "forfeit" | "no_show" | "aborted" | null;
 }
 
 export type MatchEvent =
   | { type: "join"; playerId: string; name: string }
+  | { type: "seat"; players: [{ id: string; name: string }, { id: string; name: string }] }
   | { type: "ready"; playerId: string }
   | { type: "disconnect"; playerId: string }
   | { type: "reconnect"; playerId: string }
@@ -41,6 +46,7 @@ export function initialState(): MatchState {
     players: [],
     startsAt: null,
     endsAt: null,
+    arriveBy: null,
     winnerId: null,
     endReason: null,
   };
@@ -73,26 +79,34 @@ export function reduce(state: MatchState, event: MatchEvent, now: number): Match
     }
 
     case "reconnect": {
-      // Players who left while waiting were removed, so they must send "join" again.
+      // Invite-code players who left while waiting were removed and must "join" again;
+      // seated players keep their seat, so reconnecting is how they arrive.
       if (!hasPlayer(state, event.playerId)) return state;
-      return updatePlayer(state, event.playerId, { connected: true, forfeitsAt: null });
+      const next = updatePlayer(state, event.playerId, { connected: true, forfeitsAt: null });
+      if (next.phase === "waiting" && next.arriveBy !== null && next.players.every((p) => p.connected)) {
+        return startCountdown(next, now);
+      }
+      return next;
     }
 
     case "ready": {
       if (state.phase !== "waiting") return state;
+      if (state.arriveBy !== null) return state; // seated: already ready, starts on arrival
       if (!hasPlayer(state, event.playerId)) return state;
       const next = updatePlayer(state, event.playerId, { ready: true });
       if (next.players.length === 2 && next.players.every((p) => p.ready)) {
-        const startsAt = now + COUNTDOWN_MS;
-        return { ...next, phase: "countdown", startsAt, endsAt: startsAt + MATCH_DURATION_MS };
+        return startCountdown(next, now);
       }
       return next;
     }
 
     case "disconnect": {
       if (!hasPlayer(state, event.playerId)) return state;
-      // Nobody should wait in a lobby for a player who already left.
       if (state.phase === "waiting") {
+        // Seated players keep their seat until arriveBy; invite-code lobbies drop the player.
+        if (state.arriveBy !== null) {
+          return updatePlayer(state, event.playerId, { connected: false });
+        }
         return { ...state, players: state.players.filter((p) => p.id !== event.playerId) };
       }
       // The deadline is shown to both players; sending the "forfeit" when it passes
@@ -129,11 +143,36 @@ export function reduce(state: MatchState, event: MatchEvent, now: number): Match
     }
 
     case "tick": {
+      if (
+        state.phase === "waiting" &&
+        state.arriveBy !== null &&
+        now >= state.arriveBy &&
+        state.players.some((p) => !p.connected)
+      ) {
+        return { ...state, phase: "finished", winnerId: null, endReason: "no_show" };
+      }
       if (state.phase === "countdown" && state.startsAt !== null && now >= state.startsAt) {
         return { ...state, phase: "active" };
       }
       if (state.phase === "active" && isTimeUp(state, now)) return timedOut(state);
       return state;
+    }
+
+    case "seat": {
+      if (state.phase !== "waiting" || state.players.length !== 0) return state;
+      const [a, b] = event.players;
+      if (a.id === b.id) return state;
+
+      const seated = (p: { id: string; name: string }): PlayerState => ({
+        id: p.id,
+        name: p.name,
+        ready: true,
+        connected: false,
+        forfeitsAt: null,
+        passed: 0,
+        total: 0,
+      });
+      return { ...state, players: [seated(a), seated(b)], arriveBy: now + ARRIVAL_MS };
     }
   }
 }
@@ -152,4 +191,9 @@ function hasPlayer(state: MatchState, id: string): boolean {
 
 function updatePlayer(state: MatchState, id: string, change: Partial<PlayerState>): MatchState {
   return { ...state, players: state.players.map((p) => (p.id === id ? { ...p, ...change } : p)) };
+}
+
+function startCountdown(state: MatchState, now: number): MatchState {
+  const startsAt = now + COUNTDOWN_MS;
+  return { ...state, phase: "countdown", startsAt, endsAt: startsAt + MATCH_DURATION_MS };
 }

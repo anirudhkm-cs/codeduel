@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ARRIVAL_MS,
   COUNTDOWN_MS,
   initialState,
   MATCH_DURATION_MS,
@@ -44,6 +45,7 @@ describe("initialState", () => {
       players: [],
       startsAt: null,
       endsAt: null,
+      arriveBy: null,
       winnerId: null,
       endReason: null,
     });
@@ -274,5 +276,69 @@ describe("immutability", () => {
       { type: "forfeit", playerId: "a" },
     ]);
     expect(state).toEqual(snapshot);
+  });
+});
+
+describe("seat (queue-made matches)", () => {
+  const seated = (now = T0) =>
+    reduce(initialState(), { type: "seat", players: [{ id: "a", name: "Alice" }, { id: "b", name: "Bob" }] }, now);
+
+  it("adds both players ready but not yet arrived, with a deadline", () => {
+    const state = seated();
+    expect(state.phase).toBe("waiting");
+    expect(state.arriveBy).toBe(T0 + ARRIVAL_MS);
+    expect(state.players.map((p) => [p.id, p.ready, p.connected])).toEqual([
+      ["a", true, false],
+      ["b", true, false],
+    ]);
+  });
+
+  it("only seats an empty match, and never one player twice", () => {
+    const lobby = reduce(initialState(), { type: "join", playerId: "c", name: "Carol" }, T0);
+    const event: MatchEvent = { type: "seat", players: [{ id: "a", name: "A" }, { id: "b", name: "B" }] };
+    expect(reduce(lobby, event, T0)).toBe(lobby);
+    const empty = initialState();
+    expect(reduce(empty, { type: "seat", players: [{ id: "a", name: "A" }, { id: "a", name: "A" }] }, T0)).toBe(empty);
+  });
+
+  it("waits for the second arrival, then starts the countdown", () => {
+    const one = reduce(seated(), { type: "reconnect", playerId: "a" }, T0 + 1_000);
+    expect(one.phase).toBe("waiting");
+    const both = reduce(one, { type: "reconnect", playerId: "b" }, T0 + 2_000);
+    expect(both).toMatchObject({ phase: "countdown", startsAt: T0 + 2_000 + COUNTDOWN_MS });
+    expect(both.endsAt).toBe(T0 + 2_000 + COUNTDOWN_MS + MATCH_DURATION_MS);
+  });
+
+  it("ignores ready: seated players already are", () => {
+    const state = seated();
+    expect(reduce(state, { type: "ready", playerId: "a" }, T0)).toBe(state);
+  });
+
+  it("keeps the seat of someone who leaves before the start", () => {
+    const left = apply(seated(), [
+      { type: "reconnect", playerId: "a" },
+      { type: "disconnect", playerId: "a" },
+    ]);
+    expect(player(left, "a")).toMatchObject({ connected: false, forfeitsAt: null });
+    expect(left.players).toHaveLength(2);
+  });
+
+  it("ends unrated as a no-show if someone hasn't arrived by the deadline", () => {
+    const one = reduce(seated(), { type: "reconnect", playerId: "a" }, T0);
+    expect(reduce(one, { type: "tick" }, T0 + ARRIVAL_MS - 1)).toBe(one);
+    expect(reduce(one, { type: "tick" }, T0 + ARRIVAL_MS)).toMatchObject({
+      phase: "finished",
+      winnerId: null,
+      endReason: "no_show",
+    });
+  });
+
+  it("doesn't end a match whose players both arrived", () => {
+    const started = apply(seated(), [
+      { type: "reconnect", playerId: "a" },
+      { type: "reconnect", playerId: "b" },
+    ]);
+    // By the deadline the countdown is over: the tick starts the match instead of ending it.
+    expect(reduce(started, { type: "tick" }, T0 + ARRIVAL_MS)).toMatchObject({ phase: "active", endReason: null });
   });
 });
