@@ -9,7 +9,7 @@ x-defaults: &defaults
 
 x-app: &app
   <<: *defaults
-  image: ghcr.io/anirudhkm-cs/codeduel:${TAG:-latest}
+  image: ghcr.io/anirudhkm-cs/codeduel:${TAG:?}
   init: true
   # All of these run loadConfig, whose production checks need the whole set.
   environment: &app-env

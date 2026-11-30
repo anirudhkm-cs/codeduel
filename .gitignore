@@ -8,3 +8,4 @@ coverage/
 deploy/.env
 deploy/judge0.conf
 .claude/launch.json
+deploy/last-failed-deploy.log
