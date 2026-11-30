@@ -1,7 +1,11 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createApp } from "./app.js";
+import { AppDeps, createApp } from "./app.js";
+import { createHttpLimits } from "./http/limits.js";
 import { processSubmission } from "./submissions/process.js";
 import { LocalSubmissionUpdates } from "./submissions/updates.js";
 import {
@@ -14,7 +18,7 @@ import {
   problems,
 } from "./testing/fakes.js";
 
-function setup() {
+function setup(options: Partial<Pick<AppDeps, "webDist" | "corsOrigin" | "limits">> = {}) {
   const submissions = new MemorySubmissionRepository();
   const queue = new ManualQueue();
   const updates = new LocalSubmissionUpdates();
@@ -27,6 +31,7 @@ function setup() {
     updates,
     users: new MemoryUserRepository(),
     executorName: "fake",
+    ...options,
   });
   const drain = async () => {
     for (const id of queue.ids.splice(0)) {
@@ -174,3 +179,90 @@ describe("submission events (SSE)", () => {
     expect(await next()).toBeNull();
   });
 });
+
+describe("serving the web app", () => {
+  /** A fake web build: index.html and one hashed asset. */
+  function webDist() {
+    const dir = mkdtempSync(path.join(tmpdir(), "codeduel-web-"));
+    writeFileSync(path.join(dir, "index.html"), "<!doctype html><title>CodeDuel</title>");
+    mkdirSync(path.join(dir, "assets"));
+    writeFileSync(path.join(dir, "assets", "index-abc123.js"), "console.log(1)");
+    return dir;
+  }
+
+  it("serves index.html, uncached, for app routes like a deep link", async () => {
+    const { app } = setup({ webDist: webDist() });
+    for (const route of ["/", "/duel/ABC123", "/u/octocat"]) {
+      const res = await request(app).get(route);
+      expect(res.status).toBe(200);
+      expect(res.text).toContain("<title>CodeDuel</title>");
+      expect(res.headers["cache-control"]).toBe("no-cache");
+    }
+  });
+
+  it("serves hashed assets with a long cache, and 404s a missing file instead of sending HTML", async () => {
+    const { app } = setup({ webDist: webDist() });
+    const asset = await request(app).get("/assets/index-abc123.js");
+    expect(asset.status).toBe(200);
+    expect(asset.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+
+    const missing = await request(app).get("/assets/index-old999.js");
+    expect(missing.status).toBe(404);
+    expect(missing.text).not.toContain("<title>CodeDuel</title>");
+  });
+
+  it("keeps unknown /api paths a JSON 404", async () => {
+    const { app } = setup({ webDist: webDist() });
+    const res = await request(app).get("/api/nope");
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Not found" });
+  });
+
+  it("sends a Content-Security-Policy that allows Monaco and Google Fonts", async () => {
+    const { app } = setup();
+    const csp = (await request(app).get("/api/health")).headers["content-security-policy"] as string;
+    expect(csp).toContain("script-src 'self' https://cdn.jsdelivr.net");
+    expect(csp).toContain("https://fonts.googleapis.com");
+    expect(csp).toContain("https://fonts.gstatic.com");
+  });
+
+  it("sends no CORS headers unless an origin is configured", async () => {
+    const origin = "http://localhost:5173";
+    const sameOrigin = await request(setup().app).get("/api/health").set("Origin", origin);
+    expect(sameOrigin.headers["access-control-allow-origin"]).toBeUndefined();
+
+    const cors = await request(setup({ corsOrigin: origin }).app).get("/api/health").set("Origin", origin);
+    expect(cors.headers["access-control-allow-origin"]).toBe(origin);
+  });
+});
+
+describe("rate limits", () => {
+  it("returns 429 with Retry-After once a person's submit bucket is empty", async () => {
+    const { app, queue } = setup({ limits: createHttpLimits({ submit: { capacity: 2, refillPerSec: 0.1 } }) });
+    const as = (token: string) => submit(app, "ok", "run").set("X-Guest-Token", token);
+    expect((await as("alice")).status).toBe(202);
+    expect((await as("alice")).status).toBe(202);
+
+    const res = await as("alice");
+    expect(res.status).toBe(429);
+    expect(res.headers["retry-after"]).toBe("10");
+    expect(res.body).toEqual({ error: "Too many submissions. Try again in 10s." });
+    expect(queue.ids).toHaveLength(2); // the refused one never reached the queue
+
+    expect((await as("bob")).status).toBe(202); // someone else on the same IP isn't affected
+  });
+
+  it("still limits by IP when every request brings a new guest token", async () => {
+    const { app } = setup({ limits: createHttpLimits({ submitIp: { capacity: 3, refillPerSec: 0.1 } }) });
+    for (let i = 0; i < 3; i++) expect((await submit(app, "ok", "run").set("X-Guest-Token", `t${i}`)).status).toBe(202);
+    expect((await submit(app, "ok", "run").set("X-Guest-Token", "t3")).status).toBe(429);
+  });
+
+  it("never limits /api/health", async () => {
+    const { app } = setup({ limits: createHttpLimits({ api: { capacity: 1, refillPerSec: 0.001 } }) });
+    expect((await request(app).get("/api/languages")).status).toBe(200); // takes the only token
+    expect((await request(app).get("/api/languages")).status).toBe(429);
+    for (let i = 0; i < 3; i++) expect((await request(app).get("/api/health")).status).toBe(200);
+  });
+});
+

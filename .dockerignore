@@ -1,0 +1,7 @@
+**/node_modules
+**/dist
+**/.env
+.git
+.claude
+# judge0.conf holds passwords, and nothing in here belongs in the image
+deploy

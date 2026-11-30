@@ -5,10 +5,12 @@ import { z } from "zod";
 import { resolveIdentity, sha256 } from "../auth/identity.js";
 import { SESSION_COOKIE } from "../auth/routes.js";
 import type { QueueStatus } from "../matchmaking/queue.js";
+import { clientIp } from "../http/clientIp.js";
 import type { UserRepository } from "../users/repository.js";
 import { guestTokenSchema } from "./identity.js";
 import { ManagerDeps, MatchManager, type MatchView } from "./manager.js";
 import type { MatchRepository } from "./repository.js";
+import { createSocketLimits, limited, type SocketLimits } from "./socketLimits.js";
 
 export type JoinResult = { you: string; view: MatchView } | { error: string };
 
@@ -53,7 +55,6 @@ const authSchema = z.object({
 
 const room = (code: string) => `match:${code}`;
 const normalise = (code: string) => code.trim().toUpperCase();
-
 /**
  * Translates between sockets and the match manager. Match rules live in the
  * manager and the state machine; this layer only checks who is asking and
@@ -65,10 +66,24 @@ export function createMatchSockets(
     matches: MatchRepository;
     users: UserRepository;
     corsOrigin?: string;
+    trustProxy?: number;
     onFinished?: ManagerDeps["onFinished"];
+    /** Rate limiters; tests pass tight ones. */
+    limits?: SocketLimits;
   },
 ) {
-  const io: MatchServer = new Server(httpServer, { cors: { origin: deps.corsOrigin ?? true } });
+  const limits = deps.limits ?? createSocketLimits();
+  const io: MatchServer = new Server(httpServer, {
+    cors: { origin: deps.corsOrigin ?? false },
+    // CORS doesn't apply to WebSockets, so check the Origin ourselves: a browser always sends
+    // one, and it must be CORS_ORIGIN or, when that's unset, this server's own host.
+    allowRequest: (req, callback) => {
+      const origin = req.headers.origin;
+      if (!origin) return callback(null, true); // not a browser (tests, scripts)
+      const allowed = deps.corsOrigin ? origin === deps.corsOrigin : hostOf(origin) === req.headers.host;
+      callback(null, allowed);
+    },
+  });
 
   // The manager announces; we broadcast to everyone in that match's room.
   const manager = new MatchManager({
@@ -91,6 +106,13 @@ export function createMatchSockets(
     connections.delete(key);
     manager.disconnect(code, playerId);
   };
+
+  // Before auth, so a flood of connections never reaches the database.
+  io.use((socket, next) => {
+    const ip = clientIp(socket.handshake.address, socket.handshake.headers["x-forwarded-for"], deps.trustProxy ?? 0);
+    if (limits.handshake.take(ip).ok) return next();
+    next(new Error("Too many connections. Try again shortly."));
+  });
 
   io.use(async (socket, next) => {
     const parsed = authSchema.safeParse(socket.handshake.auth ?? {});
@@ -128,6 +150,7 @@ export function createMatchSockets(
     // Payloads come from the client, so check their shapes despite the types.
     socket.on("match:join", async (code, ack) => {
       if (typeof ack !== "function") return;
+      if (limited(limits.join, socket, ack)) return;
       if (typeof code !== "string") return ack({ error: "Invalid code" });
 
       try {
@@ -159,6 +182,7 @@ export function createMatchSockets(
 
     // Only for matches this socket joined, not just any match the player is in.
     socket.on("match:ready", (code) => {
+      if (limited(limits.action, socket)) return;
       if (typeof code !== "string") return;
       const key = normalise(code);
       const playerId = socket.data.codes.get(key);
@@ -166,6 +190,7 @@ export function createMatchSockets(
     });
 
     socket.on("match:forfeit", (code) => {
+      if (limited(limits.action, socket)) return;
       if (typeof code !== "string") return;
       const key = normalise(code);
       const playerId = socket.data.codes.get(key);
@@ -177,5 +202,13 @@ export function createMatchSockets(
     });
   });
 
-  return { io, manager };
+  return { io, manager, limits };
+}
+
+function hostOf(origin: string): string | null {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return null;
+  }
 }

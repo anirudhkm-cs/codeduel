@@ -18,9 +18,8 @@ beforeEach(async () => {
   matches = new MemoryMatchRepository();
   users = new MemoryUserRepository();
   const httpServer = createServer();
-  const { io, manager } = createMatchSockets(httpServer, { matches, users });
-  // Not started: tests call queue.tick() themselves instead of waiting on timers.
-  matchmaking = createMatchmaking(io, { problems, matches, users, manager });
+  const { io, manager, limits } = createMatchSockets(httpServer, { matches, users });
+  matchmaking = createMatchmaking(io, { problems, matches, users, manager, limits });
   await new Promise<void>((resolve) => httpServer.listen(0, resolve));
   url = `http://localhost:${(httpServer.address() as AddressInfo).port}`;
   close = () => new Promise((resolve) => io.close(() => resolve()));

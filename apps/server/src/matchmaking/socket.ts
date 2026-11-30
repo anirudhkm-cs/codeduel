@@ -2,6 +2,7 @@ import { userPlayerId } from "../auth/identity.js";
 import type { MatchManager } from "../matches/manager.js";
 import type { MatchRepository } from "../matches/repository.js";
 import type { MatchServer } from "../matches/socket.js";
+import { limited, type SocketLimits } from "../matches/socketLimits.js";
 import type { ProblemRepository } from "../problems/repository.js";
 import type { UserRepository } from "../users/repository.js";
 import { MatchmakingQueue, TICK_MS } from "./queue.js";
@@ -10,7 +11,13 @@ export const userRoom = (userId: string) => `user:${userId}`;
 
 export function createMatchmaking(
   io: MatchServer,
-  deps: { problems: ProblemRepository; matches: MatchRepository; users: UserRepository; manager: MatchManager },
+  deps: {
+    problems: ProblemRepository;
+    matches: MatchRepository;
+    users: UserRepository;
+    manager: MatchManager;
+    limits: SocketLimits;
+  },
 ) {
   /** Users who are searching (in the queue or being seated), for queue:status. */
   const searching = new Set<string>();
@@ -42,6 +49,7 @@ export function createMatchmaking(
 
     socket.on("queue:join", async (ack) => {
       if (typeof ack !== "function") return;
+      if (limited(deps.limits.queue, socket, ack)) return;
       if (!userId) return ack({ error: "Sign in to play rated matches" });
       if (!socket.data.sessionHash) return ack({ error: "You've been signed out. Sign in again." });
 

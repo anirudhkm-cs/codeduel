@@ -6,6 +6,7 @@ import { sha256, userPlayerId } from "../auth/identity.js";
 import { MemoryMatchRepository, MemoryUserRepository } from "../testing/fakes.js";
 import type { MatchView } from "./manager.js";
 import { createMatchSockets, type JoinResult } from "./socket.js";
+import { createSocketLimits } from "./socketLimits.js";
 
 let httpServer: HttpServer;
 let url: string;
@@ -36,8 +37,8 @@ afterEach(async () => {
 });
 
 /** A client with its own guest token (and a session cookie, if signed in). Returns once connected. */
-async function connect(token: string, name: string, cookie?: string): Promise<ClientSocket> {
-  const socket = connectClient(url, {
+async function connect(token: string, name: string, cookie?: string, at = url): Promise<ClientSocket> {
+  const socket = connectClient(at, {
     auth: { token, name },
     extraHeaders: cookie ? { cookie } : {},
     transports: ["websocket"],
@@ -50,6 +51,14 @@ async function connect(token: string, name: string, cookie?: string): Promise<Cl
     socket.once("connect", () => resolve(socket));
     socket.once("connect_error", reject); // the Error carries the server's message
   });
+}
+
+async function serverWith(overrides: Parameters<typeof createSocketLimits>[0]) {
+  const http = createServer();
+  const { io } = createMatchSockets(http, { matches, users, limits: createSocketLimits(overrides) });
+  await new Promise<void>((resolve) => http.listen(0, resolve));
+  const { port } = http.address() as AddressInfo;
+  return { url: `http://localhost:${port}`, close: () => new Promise<void>((r) => io.close(() => r())) };
 }
 
 /** Sends match:join and resolves with the ack. */
@@ -105,6 +114,25 @@ const player = (view: MatchView | undefined, id: string) =>
 describe("match sockets", () => {
   it("rejects a bad handshake", async () => {
     await expect(connect("short", "Alice")).rejects.toThrow("Invalid guest token or name");
+  });
+
+  it("accepts a browser on this server's own origin and refuses any other", async () => {
+    const withOrigin = (origin: string) => {
+      const socket = connectClient(url, {
+        auth: { token: "guest-token-0123456789", name: "Alice" },
+        extraHeaders: { origin },
+        transports: ["websocket"],
+        forceNew: true,
+        reconnection: false,
+      });
+      clients.push(socket);
+      return new Promise<boolean>((resolve) => {
+        socket.once("connect", () => resolve(true));
+        socket.once("connect_error", () => resolve(false));
+      });
+    };
+    expect(await withOrigin(url)).toBe(true);
+    expect(await withOrigin("https://evil.example")).toBe(false);
   });
 
   it("returns your public id and the view, never the token", async () => {
@@ -246,3 +274,33 @@ describe("match sockets", () => {
     expect((await finished).state.winnerId).toBe(b.you);
   });
 });
+
+describe("rate limits", () => {
+  it("refuses handshakes from an IP once over the limit", async () => {
+    const srv = await serverWith({ handshake: { capacity: 2, refillPerSec: 0.001 } });
+    try {
+      await connect(ALICE, "Alice", undefined, srv.url);
+      await connect(ALICE, "Alice", undefined, srv.url);
+      await expect(connect(ALICE, "Alice", undefined, srv.url)).rejects.toThrow(/Too many connections/);
+    } finally {
+      for (const s of clients) s.disconnect();
+      clients.length = 0;
+      await srv.close();
+    }
+  });
+
+  it("acks match:join with an error once over the limit", async () => {
+    const srv = await serverWith({ join: { capacity: 1, refillPerSec: 0.001 } });
+    try {
+      const alice = await connect(ALICE, "Alice", undefined, srv.url);
+      await join(alice, "NOPE01"); // uses the only token, whatever the result
+      const result = await join(alice, "NOPE01");
+      expect(result).toEqual({ error: expect.stringMatching(/Slow down/) });
+    } finally {
+      for (const s of clients) s.disconnect();
+      clients.length = 0;
+      await srv.close();
+    }
+  });
+});
+
